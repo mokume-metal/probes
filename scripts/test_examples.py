@@ -22,7 +22,7 @@ def example(name, kind=None):
 
 
 FOUND = [example("Basics/Arrays/Array"), example("Basics/Input/Clock"),
-         example("Topics/Cellular Automata/Spore1"), example("Topics/Cellular Automata/Spore2")]
+         example("Topics/Cellular Automata/GameOfLife"), example("Topics/Cellular Automata/Wolfram")]
 
 
 class RejectClashes(unittest.TestCase):
@@ -54,12 +54,45 @@ class Select(unittest.TestCase):
         self.assertEqual(len(self.names("Topics/CellularAutomata")), 2)
 
     def test_does_not_match_the_middle_of_a_name(self):
-        with self.assertRaisesRegex(SystemExit, "Topics/Cellular Automata/Spore"):
-            self.names("Topics/Cellular Automata/Spore")
+        with self.assertRaisesRegex(SystemExit, "Topics/Cellular Automata/Game"):
+            self.names("Topics/Cellular Automata/Game")
 
     def test_one_typo_among_hits_stops(self):
         with self.assertRaisesRegex(SystemExit, "Basics/Inputt"):
             self.names("Basics/Arrays", "Basics/Inputt")
+
+
+class Stage(unittest.TestCase):
+    def test_every_example_gets_the_same_parent(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(examples, "SCRATCH", pathlib.Path(temporary)):
+            for _ in range(2):  # 2 度目も同じ場所へ並べ直せる
+                staged = [examples.stage(item[2]) for item in FOUND]
+            self.assertEqual(len({path.parent for path in staged}), 1)
+            for path, (_, _, directory) in zip(staged, FOUND):
+                self.assertFalse(path.is_symlink())  # 解かれて元の親に戻る
+                self.assertEqual((path / "Package.swift").read_text(), (directory / "Package.swift").read_text())
+                self.assertEqual((path / "Sources").resolve(), directory / "Sources")
+
+    def test_the_relative_path_to_support_still_reaches(self):
+        staged = examples.SCRATCH / "packages" / "Array"
+        for _, _, directory in FOUND:
+            to_support = examples.os.path.relpath(examples.ROOT, directory)
+            self.assertEqual(pathlib.Path(examples.os.path.normpath(staged / to_support)), examples.ROOT)
+
+
+class Errors(unittest.TestCase):
+    def test_prefers_the_line_that_points_at_the_source(self):
+        output = ("error: SwiftCompile normal arm64 failed with a nonzero exit code.\n"
+                  "/x/Clock.swift:68:19: \x1b[1;31merror: \x1b[1;39mcannot convert\x1b[0;0m\n"
+                  "     \x1b[0;36m|\x1b[0;0m   `- \x1b[1;31merror: \x1b[1;39mcannot convert\x1b[0;0m\n")
+        self.assertEqual(examples.errors(output), "/x/Clock.swift:68:19: error: cannot convert")
+
+    def test_an_error_without_a_place(self):
+        self.assertEqual(examples.errors("Fetching\nerror: no such module\n"), "error: no such module")
+
+    def test_falls_back_to_the_tail(self):
+        self.assertEqual(examples.errors("a\nb\n"), "a\nb")
 
 
 class Build(unittest.TestCase):
@@ -101,10 +134,10 @@ class Build(unittest.TestCase):
         self.assertLessEqual(set(self.rooms), {self.scratch / "0", self.scratch / "1"})
 
     def test_failure_is_named_and_the_rest_still_build(self):
-        self.broken["Clock"] = "note: x\nClock.swift:3: error: ambiguous use of 'lerp'\n"
+        self.broken["Clock"] = "note: x\nClock.swift:3:1: error: ambiguous use of 'lerp'\n"
         code, out = self.build(lanes=2)
         self.assertEqual((code, len(self.rooms)), (1, 4))
-        self.assertIn("Basics/Input/Clock\n  Clock.swift:3: error: ambiguous use of 'lerp'", out)
+        self.assertIn("Basics/Input/Clock\n  Clock.swift:3:1: error: ambiguous use of 'lerp'", out)
         self.assertIn("建った 3 / 4  失敗 1", out)
 
     def test_success_without_an_executable_is_a_failure(self):

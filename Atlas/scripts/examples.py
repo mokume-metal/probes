@@ -42,6 +42,11 @@
 mokume を引くので、例ごとに `.build` を持たせると同じ mokume を 157 回組み、157 部屋ぶん
 持つことになる (約 110GB になった)。共有すれば mokume を組むのは 1 度で済む。
 
+**例は `Atlas/.build/examples/packages/` に並べ直してから組む。** SwiftPM はパッケージの親の
+ディレクトリをコンパイラの `-working-directory` に渡す。例は群ごとに親が違うので、元の場所の
+まま組むと、群が変わるたびに mokume を組み直す (1 本 3 秒が 17 秒になる)。パッケージごとの
+symlink では解かれて元の親に戻るので、`Package.swift` を写して `Sources` だけを繋ぐ。
+
 置き場では実行ファイルとモジュールの名前空間も 1 つになる。**同じ名前の例が 2 つあると、
 後から組んだほうが黙って上書きする**ので、重なったら生成の時点で止める。
 """
@@ -64,6 +69,7 @@ EXAMPLES = ROOT / "Examples"
 SUPPORT = ROOT / "Sources" / "Support" / "Processing.swift"
 LEDGER = ROOT / "ledger" / "examples.jsonl"
 SCRATCH = ROOT / ".build" / "examples"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CLASS = re.compile(r"^(?:final )?class (\w+): Sketch\b", re.MULTILINE)
 
 
@@ -233,15 +239,36 @@ def select(found: list[tuple[str, str, pathlib.Path]], wanted: list[str]) -> lis
     return chosen
 
 
+def stage(directory: pathlib.Path) -> pathlib.Path:
+    """例を、親のディレクトリが全例で同じになる場所へ並べる。
+
+    `Support` への相対パスは、並べる先も `Atlas` から 4 段下なのでそのまま届く。
+    """
+    staged = SCRATCH / "packages" / directory.name
+    staged.mkdir(parents=True, exist_ok=True)
+    (staged / "Package.swift").write_text((directory / "Package.swift").read_text())
+    sources = staged / "Sources"
+    if sources.is_symlink():
+        sources.unlink()
+    sources.symlink_to(directory / "Sources")
+    return staged
+
+
+def errors(output: str) -> str:
+    """`swift build` の出力から、直す所を指す行を抜く。"""
+    lines = [line.strip() for line in ANSI.sub("", output).splitlines() if line.strip()]
+    located = [line for line in lines if re.search(r":\d+:\d+: error: ", line)]
+    named = [line for line in lines if line.startswith("error: ")]
+    return "\n".join(list(dict.fromkeys(located or named))[:5] or lines[-5:])
+
+
 def build_one(example: str, directory: pathlib.Path, scratch: pathlib.Path) -> str | None:
     """例 1 本を組む。組めたら `None`、組めなければ理由を返す。"""
     done = subprocess.run(
-        ["swift", "build", "--package-path", str(directory), "--scratch-path", str(scratch)],
+        ["swift", "build", "--package-path", str(stage(directory)), "--scratch-path", str(scratch)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if done.returncode != 0:
-        lines = done.stdout.splitlines()
-        errors = list(dict.fromkeys(line for line in lines if "error:" in line))
-        return "\n".join(errors[:5] or lines[-5:]) or f"swift build が {done.returncode} で終わった"
+        return errors(done.stdout) or f"swift build が {done.returncode} で終わった"
     # 置き場の計画が古いと、swift build は実行ファイルを作らずに 0 で終わることがある
     if not (scratch / "debug" / example.split("/")[-1]).is_file():
         return "swift build は 0 で終わったが、実行ファイルが無い"
