@@ -317,6 +317,15 @@ python3 scripts/examples.py --check  # 実体とずれていたら 1 で終わ�
 
 **157 枚を手で並べない。** 足したのに書き忘れた 1 本は、`mokume watch` で開こうとするまで気付けない。
 
+**まとめて組むときは `--build` を使う。** 例を 1 本ずつ `swift build` しない:
+
+```bash
+python3 scripts/examples.py --build                  # 157 本。組めなかったものを並べ、あれば 1 で終わる
+python3 scripts/examples.py --build Basics/Arrays    # 名前で絞る
+```
+
+例はどれも同じ版の mokume を引くので、例ごとに `.build` を持たせると、同じ mokume を 157 回組んで 157 部屋ぶん持つ (手元で約 110GB になった)。`--build` は置き場を例どうしで共有する (`.build/examples/`)。
+
 台帳を組み直すときは:
 
 ```bash

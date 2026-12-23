@@ -35,6 +35,7 @@ mokume の口を名指しで持っている。works#21 が「該当ゼロ件」�
 ```bash
 python3 scripts/bump.py 0.12.0     # ① Package.swift と Package.resolved (全部)
 python3 scripts/verify.py --check  # 台帳の版がずれていないか (台帳を持つ Atlas だけ)
+python3 Atlas/scripts/examples.py --build   # 例 157 本が組めること (verify は例を組まない)
 (cd Routine && swift test)
 (cd Clause && swift test)
 (cd Reach && swift test)           # 届く口の一覧が描けること (①では緑のまま)
