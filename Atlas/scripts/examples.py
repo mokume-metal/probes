@@ -3,6 +3,8 @@
 
     python3 scripts/examples.py          # 書き直す
     python3 scripts/examples.py --check  # 実体とずれていたら 1 で終わる
+    python3 scripts/examples.py --build  # 157 本を組み、組めなかったものを並べる (macOS)
+    python3 scripts/examples.py --build Basics/Arrays Topics/Drawing   # 名前で絞る
 
 **157 枚を手で並べない。** 足したのに書き忘れた 1 本は、`mokume watch` で開こうと
 するまで気付けない。置き場を見て組み直せば、書き忘れようがない。
@@ -33,20 +35,41 @@
 `scripts/bump.py` の正規表現が届かず、版上げの後に**台帳は新しい版・例は古い版**
 のまま黙って分岐する。正本を 1 か所に保ち、ずれは `--check` が捕まえる
 (`checks.json` の `prepare` から呼ばれるので、verify が必ず通る)。
+
+## 組む
+
+**ビルドの置き場は例どうしで共有する** (`Atlas/.build/examples/`)。例はどれも同じ版の
+mokume を引くので、例ごとに `.build` を持たせると同じ mokume を 157 回組み、157 部屋ぶん
+持つことになる (約 110GB になった)。共有すれば mokume を組むのは 1 度で済む。
+
+**例は `Atlas/.build/examples/packages/` に並べ直してから組む。** SwiftPM はパッケージの親の
+ディレクトリをコンパイラの `-working-directory` に渡す。例は群ごとに親が違うので、元の場所の
+まま組むと、群が変わるたびに mokume を組み直す (1 本 3 秒が 17 秒になる)。パッケージごとの
+symlink では解かれて元の親に戻るので、`Package.swift` を写して `Sources` だけを繋ぐ。
+
+置き場では実行ファイルとモジュールの名前空間も 1 つになる。**同じ名前の例が 2 つあると、
+後から組んだほうが黙って上書きする**ので、重なったら生成の時点で止める。
 """
 
 from __future__ import annotations
 
+import argparse
+import concurrent.futures
 import json
 import os
 import pathlib
+import queue
 import re
+import subprocess
 import sys
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "Examples"
 SUPPORT = ROOT / "Sources" / "Support" / "Processing.swift"
 LEDGER = ROOT / "ledger" / "examples.jsonl"
+SCRATCH = ROOT / ".build" / "examples"
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CLASS = re.compile(r"^(?:final )?class (\w+): Sketch\b", re.MULTILINE)
 
 
@@ -181,12 +204,129 @@ def collect() -> list[tuple[str, str, pathlib.Path]]:
     return found
 
 
+def reject_clashes(found: list[tuple[str, str, pathlib.Path]]) -> None:
+    """置き場を共有すると取り違える名前があれば止まる。
+
+    macOS の既定のファイルシステムは大文字と小文字を区別しないので、畳んで比べる。
+    """
+    for what, names in (("例", [(example.split("/")[-1], example) for example, _, _ in found]),
+                        ("型", [(kind, example) for example, kind, _ in found])):
+        seen: dict[str, str] = {}
+        for name, example in names:
+            if seen.setdefault(name.casefold(), example) != example:
+                raise SystemExit(f"{what}の名前が重なる ({name}): {seen[name.casefold()]} と {example}")
+
+
+def select(found: list[tuple[str, str, pathlib.Path]], wanted: list[str]) -> list[tuple[str, str, pathlib.Path]]:
+    """名指しした例だけを残す。台帳の例名でも、打つパス (空白を詰めた群名) でも引ける。
+
+    **1 本も当たらない名指しは止める。** 綴りを誤ったまま「失敗 0」と読ませない。
+    """
+    if not wanted:
+        return found
+    chosen: list[tuple[str, str, pathlib.Path]] = []
+    unmatched = {name.strip("/") for name in wanted}
+    prefixes = sorted(unmatched)
+    for item in found:
+        example, _, directory = item
+        spellings = (example, directory.relative_to(EXAMPLES).as_posix())
+        hits = [p for p in prefixes if any(s == p or s.startswith(p + "/") for s in spellings)]
+        if hits:
+            chosen.append(item)
+            unmatched.difference_update(hits)
+    if unmatched:
+        raise SystemExit("当たる例が無い: " + ", ".join(sorted(unmatched)))
+    return chosen
+
+
+def stage(directory: pathlib.Path) -> pathlib.Path:
+    """例を、親のディレクトリが全例で同じになる場所へ並べる。
+
+    `Support` への相対パスは、並べる先も `Atlas` から 4 段下なのでそのまま届く。
+    """
+    staged = SCRATCH / "packages" / directory.name
+    staged.mkdir(parents=True, exist_ok=True)
+    (staged / "Package.swift").write_text((directory / "Package.swift").read_text())
+    sources = staged / "Sources"
+    if sources.is_symlink():
+        sources.unlink()
+    sources.symlink_to(directory / "Sources")
+    return staged
+
+
+def errors(output: str) -> str:
+    """`swift build` の出力から、直す所を指す行を抜く。"""
+    lines = [line.strip() for line in ANSI.sub("", output).splitlines() if line.strip()]
+    located = [line for line in lines if re.search(r":\d+:\d+: error: ", line)]
+    named = [line for line in lines if line.startswith("error: ")]
+    return "\n".join(list(dict.fromkeys(located or named))[:5] or lines[-5:])
+
+
+def build_one(example: str, directory: pathlib.Path, scratch: pathlib.Path) -> str | None:
+    """例 1 本を組む。組めたら `None`、組めなければ理由を返す。"""
+    done = subprocess.run(
+        ["swift", "build", "--package-path", str(stage(directory)), "--scratch-path", str(scratch)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if done.returncode != 0:
+        return errors(done.stdout) or f"swift build が {done.returncode} で終わった"
+    # 置き場の計画が古いと、swift build は実行ファイルを作らずに 0 で終わることがある
+    if not (scratch / "debug" / example.split("/")[-1]).is_file():
+        return "swift build は 0 で終わったが、実行ファイルが無い"
+    return None
+
+
+def build(found: list[tuple[str, str, pathlib.Path]], lanes: int) -> int:
+    """全部を組み、組めなかったものを並べる。
+
+    **1 つの置き場を同時に触らない。** SwiftPM がロックで待つので並べても速くならない。
+    同時に組むぶんだけ置き場を分け、空いた置き場から次の例を取る。
+    """
+    lanes = min(lanes, len(found))
+    rooms: queue.SimpleQueue[pathlib.Path] = queue.SimpleQueue()
+    for lane in range(lanes):
+        rooms.put(SCRATCH / str(lane))
+
+    def run(item: tuple[str, str, pathlib.Path]) -> str | None:
+        room = rooms.get()
+        try:
+            return build_one(item[0], item[2], room)
+        finally:
+            rooms.put(room)
+
+    started = time.monotonic()
+    failed: list[tuple[str, str]] = []
+    with concurrent.futures.ThreadPoolExecutor(lanes) as pool:
+        for number, (item, reason) in enumerate(zip(found, pool.map(run, found)), 1):
+            print(f"[{number}/{len(found)}] {'失敗' if reason else 'ok'}  {item[0]}", file=sys.stderr, flush=True)
+            if reason:
+                failed.append((item[0], reason))
+
+    for example, reason in failed:
+        print(f"\n{example}\n" + "\n".join(f"  {line}" for line in reason.splitlines()))
+    print(f"建った {len(found) - len(failed)} / {len(found)}  失敗 {len(failed)}  ({time.monotonic() - started:.0f} 秒)")
+    return 1 if failed else 0
+
+
+def positive(text: str) -> int:
+    if (value := int(text)) < 1:
+        raise argparse.ArgumentTypeError("1 以上")
+    return value
+
+
 def main(argv: list[str]) -> int:
-    checking = "--check" in argv
+    parser = argparse.ArgumentParser(description="例 1 本ずつの Package.swift と main.swift を組み直す")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="書かずに、実体とのずれを見る")
+    mode.add_argument("--build", nargs="*", metavar="例", help="例を組む (名前で絞れる。省くと全部)")
+    parser.add_argument("--lanes", type=positive, default=3, help="--build で同時に組む数。置き場も同じ数だけできる (既定 3)")
+    options = parser.parse_args(argv)
+    # 組む前にも揃っていることを見る。ずれたまま組むと、古い版で「建った」と言ってしまう
+    checking = options.check or options.build is not None
     version = pinned()
     used = symbols()
 
     found = collect()
+    reject_clashes(found)
     stale: list[str] = []
     for example, kind, directory in found:
         source = directory / "Sources" / kind / f"{example.split('/')[-1]}.swift"
@@ -216,7 +356,9 @@ def main(argv: list[str]) -> int:
                 print(f"  … 他 {len(stale) - 12} 枚", file=sys.stderr)
             print("\n  python3 scripts/examples.py   # 組み直す", file=sys.stderr)
             return 1
-        print(f"{len(found)} 本の生成物は置き場と揃っている (mokume `v{version}`)")
+        print(f"{len(found)} 本の生成物は置き場と揃っている (mokume `v{version}`)", flush=True)
+        if options.build is not None:
+            return build(select(found, options.build), options.lanes)
         return 0
 
     print(f"{len(found)} 本ぶんを組み直した (mokume `v{version}`)")

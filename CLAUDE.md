@@ -15,6 +15,7 @@ python3 -m unittest discover -s scripts -p 'test_*.py'   # scripts の読み取�
 python3 scripts/filing.py check       # 検査が名指しする mokume の起票が、再現と骨格を持つこと (CI でも回る)
 python3 scripts/stress.py --repeat 2  # 反復・検証レイヤ・同時実行で落ちず、指紋が揃うこと
 python3 Atlas/scripts/examples.py --check   # 例 157 本の Package.swift が正本と揃っていること
+python3 Atlas/scripts/examples.py --build   # 例 157 本が組めること (版上げ・Support を触ったとき)
 ```
 
 ## 踏みやすいこと
@@ -25,6 +26,8 @@ python3 Atlas/scripts/examples.py --check   # 例 157 本の Package.swift が�
 - **赤くなった `withKnownIssue` は、直った約束である。** 壊したのではない。版上げの後なら
   `.claude/skills/probes-bump/` の手順で包みを外す。版を上げていないのに赤いなら、検査の
   側を疑う。
+- **Atlas の例を 1 本ずつ `swift build` して回らない。** 例ごとに `.build` ができ、157 本で約 110GB を
+  食った。まとめて組むのは `examples.py --build` で、置き場を共有する。
 - **生成物を手で書かない。**
   - Atlas の例 157 本の `Package.swift` は `python3 Atlas/scripts/examples.py` が書く。
   - `Atlas/README.md` の `<!-- verify:… -->` の区間は `python3 scripts/verify.py --write-readme` が書く。
