@@ -36,7 +36,7 @@ mokume-metal/works は mokume で作った**作品例**を置くリポジトリ�
 
 - works の作品は、測る口を持たない例として読める形に戻った。
 - `scripts/` の写しは片方だけ直すとずれる。特に `mokume_api.py` の名前の起こし方は
-  Atlas の台帳の区分に効くので、変えるときは両方を直す (CLAUDE.md にも書いた)。
+  Atlas の台帳の区分に効くので、変えるときは両方を直す (AGENTS.md にも書いた)。
   写したときに持ってきた不具合もある (#6 = works#98)。
 - mokume 側の Issue のうち、Probe・Drift が起票した 14 件は works の PR (works#97・works#99) を
   指したままである。PR は残るのでリンクは生きており、各 Issue に移ったことを書き足した。
